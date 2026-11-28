@@ -6,7 +6,7 @@ from lark import Lark, Tree
 
 @dataclass
 class File:
-    statements: list[Binding]
+    bindings: list[Binding]
 
 
 @dataclass
@@ -17,12 +17,12 @@ class Binding:
 
 # Right-hand side
 
-type Rhs = OpRhs | Atom
+type Rhs = Op | Atom
 
 
 @dataclass(unsafe_hash=True)
-class OpRhs:
-    name: OpKind
+class Op:
+    kind: OpKind
     srcs: list[Atom]
     attrs: list[Attr]
 
@@ -34,6 +34,7 @@ class Attr:
 
 
 class OpKind(StrEnum):
+    CONST = auto()
     PARAM = auto()
     CALL = auto()
     STACK = auto()
@@ -136,10 +137,10 @@ class ToAst(Transformer[Tree, File]):
     def alias(self, atom: Atom) -> Atom:
         return atom
 
-    def op_rhs(self, name: OpKind, *rest: Atom | Attr) -> OpRhs:
+    def op_rhs(self, name: OpKind, *rest: Atom | Attr) -> Op:
         srcs = [x for x in rest if not isinstance(x, Attr)]
         attrs = [x for x in rest if isinstance(x, Attr)]
-        return OpRhs(name, srcs, attrs)
+        return Op(name, srcs, attrs)
 
     def binding(self, name: str, rhs: Rhs) -> Binding:
         return Binding(name, rhs)

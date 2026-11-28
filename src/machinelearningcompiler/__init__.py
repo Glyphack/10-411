@@ -1,7 +1,8 @@
 import sys
 
-from machinelearningcompiler.analyzer import EvalTest
+from machinelearningcompiler.analyzer import UopRewrite
 from machinelearningcompiler.parser import parse_file
+from machinelearningcompiler.viz import show
 
 
 def main() -> None:
@@ -10,13 +11,11 @@ def main() -> None:
         content = o.read()
     program = parse_file(content)
 
-    e = EvalTest()
+    e = UopRewrite()
     e.visit_file(program)
+    show(e.names)
 
-    print(f"bindings: {e.bindings}")
     print(f"names: {e.names}")
-
-    e.graph.print()
 
 
 if __name__ == "__main__":
