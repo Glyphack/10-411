@@ -1,58 +1,153 @@
-import re
+import argparse
+import sys
+from dataclasses import dataclass
+from enum import StrEnum, auto
+from pathlib import Path
 from typing import cast
 
 import mistletoe
 import mistletoe.span_token
 
-import machinelearningcompiler
 from machinelearningcompiler import analyze_program
 
-with open("./tests/e2e/validate_syntax.md") as o:
-    doc = mistletoe.Document(o)
+CONTEXT_LINES = 2
+
+
+class ActionKind(StrEnum):
+    ADD = auto()
+    CHANGE = auto()
+    REMOVE = auto()
+
+
+@dataclass
+class SnapshotAction:
+    kind: ActionKind
+    path: Path
+    line: int
+    text: str
+    reason: str
+
+    def show(self, lines: list[str]):
+        i = self.line - 1
+        print(f"\n{self.path}:{self.line}: {self.reason}")
+        for n in range(max(0, i - CONTEXT_LINES), i):
+            print(f"  {n + 1:4} {lines[n]}", end="")
+        if self.kind != ActionKind.ADD:
+            print(f"- {self.line:4} {lines[i]}", end="")
+        if self.kind != ActionKind.REMOVE:
+            print(f"+      {self.text}")
+        after = i if self.kind == ActionKind.ADD else i + 1
+        for n in range(after, min(len(lines), after + CONTEXT_LINES)):
+            print(f"  {n + 1:4} {lines[n]}", end="")
+
+    def apply(self, lines: list[str]):
+        i = self.line - 1
+        match self.kind:
+            case ActionKind.ADD:
+                lines.insert(i, self.text + "\n")
+            case ActionKind.CHANGE:
+                lines[i] = self.text + "\n"
+            case ActionKind.REMOVE:
+                del lines[i]
+
+
+parser = argparse.ArgumentParser()
+parser.add_argument(
+    "--update", action="store_true", help="review each snapshot change one by one"
+)
+parser.add_argument(
+    "--update-all", action="store_true", help="apply every snapshot change"
+)
+args = parser.parse_args()
+
+actions: list[SnapshotAction] = []
+for path in sorted(Path("tests/e2e").glob("*.md")):
+    with open(path) as o:
+        doc = mistletoe.Document(o)
     assert doc.children is not None
-    code_fences = []
+
     for c in doc.children:
         if not isinstance(c, mistletoe.block_token.CodeFence):
             continue
         if c.language != "uir":
             continue
-        code_fences.append(c)
 
-    for c in code_fences:
-        text = c.children
-        text = cast(
-            tuple[mistletoe.span_token.RawText],
-            text,
-        )
-        text = text[0]
+        text = cast(tuple[mistletoe.span_token.RawText], c.children)[0]
         source = text.content
+        fence_line = c.line_number  # ty: ignore[missing-attribute]
 
-        file = machinelearningcompiler.parse_file(source)
-
-        matched_asserts = []
-
-        # TODO: Do line numbers in the markdown
-        # So pasting that into rg would go into the line number
         t = analyze_program(source)
+        comments = t.file.comments
+        matched_asserts = []
 
         for e in t.errors:
             error_line = e.node_span.meta.line
             assert_line_number = error_line - 1
-            assert_line = file.comments.get(assert_line_number)
-            assert (
-                assert_line is not None
-            ), f"""line {error_line} has an error but there's no assertion above it. Add:
-# error: \"{e.message}\""""
+            assert_line = comments.get(assert_line_number, "")
+            expected = f'# error: "{e.message}"'
+
+            if not assert_line.startswith("# error:"):
+                actions.append(
+                    SnapshotAction(
+                        ActionKind.ADD,
+                        path,
+                        fence_line + error_line,
+                        expected,
+                        f"line has an error but no assertion above it, add: {expected}",
+                    )
+                )
+                continue
+
             matched_asserts.append(assert_line_number)
-            assert assert_line.startswith("#")
+            if assert_line.rstrip() == expected:
+                continue
+            actions.append(
+                SnapshotAction(
+                    ActionKind.CHANGE,
+                    path,
+                    fence_line + assert_line_number,
+                    expected,
+                    f"assertion does not match the error, change to: {expected}",
+                )
+            )
 
-            match = re.match(r'^#\s*(\w+):\s*"([^"]*)"$', assert_line)
+        for line, comment in comments.items():
+            if not comment.startswith("# error:") or line in matched_asserts:
+                continue
+            actions.append(
+                SnapshotAction(
+                    ActionKind.REMOVE,
+                    path,
+                    fence_line + line,
+                    "",
+                    "asserted error did not happen on the next line, remove it",
+                )
+            )
 
-            if match:
-                _, message = match.groups()
+actions.sort(key=lambda a: (a.path, a.line))
 
-            assert message == e.message, f"expected `{message}`, got `{e.message}`"
+if not args.update and not args.update_all:
+    for a in actions:
+        print(f"{a.path}:{a.line}: {a.reason}")
+    if not actions:
+        sys.exit(0)
+    print(
+        f"\n{len(actions)} mismatches. "
+        "Run with --update to review them or --update-all to apply all of them."
+    )
+    sys.exit(1)
 
-        for line, comment in file.comments.items():
-            if comment.startswith("# error:"):
-                assert line in matched_asserts, f"error on line {line} is not matched"
+files = {a.path: a.path.read_text().splitlines(keepends=True) for a in actions}
+accepted: list[SnapshotAction] = []
+for a in actions:
+    if args.update:
+        a.show(files[a.path])
+        if input("Apply? [y/N] ").strip().lower() != "y":
+            continue
+    accepted.append(a)
+
+for a in sorted(accepted, key=lambda a: a.line, reverse=True):
+    a.apply(files[a.path])
+for path in {a.path for a in accepted}:
+    path.write_text("".join(files[path]))
+print(f"Applied {len(accepted)} of {len(actions)} snapshot changes.")
