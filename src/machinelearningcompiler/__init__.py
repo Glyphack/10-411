@@ -5,17 +5,24 @@ from machinelearningcompiler.parser import parse_file
 from machinelearningcompiler.viz import show
 
 
+def analyze_program(source):
+    program = parse_file(source)
+
+    e = UopRewrite(program)
+    e.visit_file()
+
+    return e
+
+
 def main() -> None:
     file = sys.argv[1]
+    show_graph = sys.argv[2] == "--show-graph" if len(sys.argv) > 2 else False
     with open(file, "r") as o:
         content = o.read()
-    program = parse_file(content)
 
-    e = UopRewrite()
-    e.visit_file(program)
-    show(e.names)
-
-    print(f"names: {e.names}")
+    e = analyze_program(content)
+    if show_graph:
+        show(e.names)
 
 
 if __name__ == "__main__":

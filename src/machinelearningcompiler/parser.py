@@ -1,16 +1,32 @@
 from dataclasses import dataclass
 from enum import StrEnum, auto
 
-from lark import Lark, Tree
+from lark import Discard, Lark, Token, Tree
+from lark.tree import Meta
+
+type NodeId = int
+
+
+@dataclass
+class NodeSpan:
+    meta: Meta
 
 
 @dataclass
 class File:
     bindings: list[Binding]
+    node_spans: dict[int, NodeSpan]
+    source: str
+    # Line number to text
+    comments: dict[int, str]
+
+    def get_text(self, node_span: NodeSpan):
+        return self.source[node_span.meta.start_pos : node_span.meta.end_pos]
 
 
 @dataclass
 class Binding:
+    node_id: NodeId
     lhs: str
     rhs: Rhs
 
@@ -22,9 +38,15 @@ type Rhs = Op | Atom
 
 @dataclass(unsafe_hash=True)
 class Op:
+    node_id: NodeId
     kind: OpKind
-    srcs: list[Atom]
+    atoms: list[Atom]
     attrs: list[Attr]
+
+    def get_attr(self, key: str) -> str | None:
+        for attr in self.attrs:
+            if attr.key == key:
+                return attr.value
 
 
 @dataclass
@@ -74,11 +96,12 @@ class AtomBool:
 
 @dataclass
 class AtomStack:
+    node_id: NodeId
     items: list[Atom]
 
 
 GRAMMAR = r"""
-file: binding+
+file: (binding | COMMENT)+
 
 binding: DEF rhs
 
@@ -92,7 +115,7 @@ stack: "[" atom* "]"
 IDENTIFIER: /[A-Za-z0-9_]+/
 INT: /0x[0-9a-fA-F]+/ | /-?[0-9]+/
 BOOL: "true" | "false"
-OP: "param" | "call" | "stack" | "index" | "cast" | "add" | "mul" | "max"
+OP: "const" | "param" | "call" | "stack" | "index" | "cast" | "add" | "mul" | "max"
   | "div" | "mod" | "xor" | "shl" | "cmplt" | "where" | "assert"
 ATTR: IDENTIFIER "=" IDENTIFIER
 
@@ -101,7 +124,6 @@ REF :"%" IDENTIFIER
 
 COMMENT: /#[^\n]*/
 
-%ignore COMMENT
 %import common.WS
 %ignore WS
 """
@@ -109,8 +131,19 @@ COMMENT: /#[^\n]*/
 from lark import Transformer, v_args
 
 
-@v_args(inline=True)
+@v_args(meta=True, inline=True)
 class ToAst(Transformer[Tree, File]):
+    def __init__(self, source: str, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.node_spans = {}
+        self.source = source
+        self.comments: dict[int, str] = {}
+
+    def get_node_id(self, meta) -> NodeId:
+        _id = len(self.node_spans)
+        self.node_spans[_id] = NodeSpan(meta)
+        return _id
+
     def DEF(self, tok: str) -> str:
         return tok.rstrip("= \t\r\n").lstrip("%")
 
@@ -124,6 +157,13 @@ class ToAst(Transformer[Tree, File]):
     def BOOL(self, tok: str) -> AtomBool:
         return AtomBool(tok == "true")
 
+    @v_args(inline=True)
+    def COMMENT(self, tok: Token):
+        assert tok.line is not None
+        assert self.comments.get(tok.line) is None
+        self.comments[tok.line] = tok.value
+        return Discard
+
     def OP(self, tok: str) -> OpKind:
         return OpKind(tok)
 
@@ -131,27 +171,39 @@ class ToAst(Transformer[Tree, File]):
         key, value = tok.split("=", 1)
         return Attr(key, value)
 
-    def stack(self, *items: Atom) -> AtomStack:
-        return AtomStack(list(items))
+    def stack(self, meta: Meta, *items: Atom) -> AtomStack:
+        return AtomStack(self.get_node_id(meta), list(items))
 
-    def alias(self, atom: Atom) -> Atom:
+    def alias(self, meta, atom: Atom) -> Atom:
         return atom
 
-    def op_rhs(self, name: OpKind, *rest: Atom | Attr) -> Op:
+    def op_rhs(self, meta, name: OpKind, *rest: Atom | Attr) -> Op:
         srcs = [x for x in rest if not isinstance(x, Attr)]
         attrs = [x for x in rest if isinstance(x, Attr)]
-        return Op(name, srcs, attrs)
+        return Op(self.get_node_id(meta), name, srcs, attrs)
 
-    def binding(self, name: str, rhs: Rhs) -> Binding:
-        return Binding(name, rhs)
+    def binding(self, meta, name: str, rhs: Rhs) -> Binding:
+        return Binding(self.get_node_id(meta), name, rhs)
 
+    @v_args(inline=True)
     def file(self, *bindings: Binding) -> File:
-        return File(list(bindings))
+        return File(
+            bindings=list(bindings),
+            node_spans=self.node_spans,
+            source=self.source,
+            comments=self.comments,
+        )
 
 
 def parse_file(program: str) -> File:
-    parser = Lark(GRAMMAR, start="file", parser="lalr")
+    parser = Lark(
+        GRAMMAR,
+        start="file",
+        parser="lalr",
+        propagate_positions=True,
+    )
+
     tree = parser.parse(program)
-    tree = ToAst().transform(tree)
+    tree = ToAst(program).transform(tree)
     assert isinstance(tree, File), "Program should be a file"
     return tree
