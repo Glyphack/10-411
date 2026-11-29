@@ -1,6 +1,6 @@
 # Validating Operations Syntax
 
-## Const
+## `const`
 
 Const requires to have only one parameter with type int or bool.
 
@@ -22,7 +22,7 @@ The following cases are invalid:
 %3 = const 0 attr=val
 ```
 
-## Const
+## `param`
 
 Const requires to have only one parameter with type int or bool.
 
