@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from enum import StrEnum, auto
+from typing import ClassVar
 
 from lark import Discard, Lark, Token, Tree
 from lark.tree import Meta
@@ -76,26 +77,36 @@ class OpKind(StrEnum):
 
 # Atoms
 
+
 type Atom = AtomRef | AtomInt | AtomBool | AtomStack
 
 
 @dataclass
-class AtomRef:
+class AtomBase:
+    kind: ClassVar[str]
+
+
+@dataclass
+class AtomRef(AtomBase):
+    kind: ClassVar[str] = "reference"
     name: str
 
 
 @dataclass
-class AtomInt:
+class AtomInt(AtomBase):
+    kind: ClassVar[str] = "int"
     val: int
 
 
 @dataclass
-class AtomBool:
+class AtomBool(AtomBase):
+    kind: ClassVar[str] = "bool"
     val: bool
 
 
 @dataclass
-class AtomStack:
+class AtomStack(AtomBase):
+    kind: ClassVar[str] = "stack"
     node_id: NodeId
     items: list[Atom]
 

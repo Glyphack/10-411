@@ -1,8 +1,10 @@
-from dataclasses import dataclass
+from collections.abc import Collection
+from dataclasses import dataclass, field
 from typing import Any
 
 from machinelearningcompiler.common import CompileError
 from machinelearningcompiler.parser import (
+    Atom,
     AtomBool,
     AtomInt,
     AtomRef,
@@ -14,12 +16,12 @@ from machinelearningcompiler.parser import (
     Rhs,
 )
 
-address_space = "addrspace"
-slot = "slot"
-dtype = "dtype"
-alu = "ALU"
+ADDRESS_SPACE = "addrspace"
+SLOT = "slot"
+DTYPE = "dtype"
+ALU = "ALU"
 
-dtypes = ("i32", "bool")
+DTYPES = {"i32": AtomInt, "bool": AtomBool}
 
 
 @dataclass
@@ -33,6 +35,87 @@ class Uop:
 class Attrs(dict):
     def __hash__(self):
         return hash(tuple(sorted(self.items())))
+
+
+@dataclass
+class OpValidator:
+    op: Op
+    error: str | None = None
+    src_names: list[str] = field(default_factory=list)
+    attr_keys: list[str] = field(default_factory=list)
+
+    def fail(self, message: str):
+        if self.error is None:
+            self.error = f"{self.op.kind} {message}"
+
+    def src(
+        self, name: str, kinds: list[type[Atom]], optional: bool = False
+    ) -> Atom | None:
+        index = len(self.src_names)
+        self.src_names.append(name)
+        if index >= len(self.op.atoms):
+            if not optional:
+                self.fail(f"is missing {name}")
+            return None
+        atom = self.op.atoms[index]
+        for kind in kinds:
+            if isinstance(atom, kind):
+                return atom
+        expected = " or ".join(k.kind for k in kinds)
+        self.fail(f"{name} must be {expected}, got {atom.kind}")
+        return None
+
+    def attr(self, key: str) -> str | None:
+        self.attr_keys.append(key)
+        values = [a.value for a in self.op.attrs if a.key == key]
+        if len(values) == 0:
+            self.fail(f"is missing {key}")
+            return None
+        if len(values) > 1:
+            self.fail(f"sets {key} more than once")
+            return None
+        return values[0]
+
+    def attr_in(self, key: str, allowed: Collection[str]) -> str | None:
+        value = self.attr(key)
+        if value is None or value in allowed:
+            return value
+        self.fail(f"{key} must be {' or '.join(allowed)}, got {value}")
+        return None
+
+    def attr_unsigned(self, key: str):
+        value = self.attr(key)
+        if value is None or value.isdecimal():
+            return
+        self.fail(f"{key} must be an unsigned decimal, got {value}")
+
+    def no_extra(self):
+        if len(self.op.atoms) > len(self.src_names):
+            names = " and ".join(self.src_names)
+            self.fail(f"only takes {names}, got {len(self.op.atoms)} inputs")
+        for a in self.op.attrs:
+            if a.key in self.attr_keys:
+                continue
+            return self.fail(f"does not accept attribute {a.key}")
+
+    def scalar_shape(self, shape: Atom | None):
+        if not isinstance(shape, AtomStack) or len(shape.items) == 0:
+            return
+        self.fail("TODO: shape must be [] in week 1")
+
+    def limits(self, limits: Atom | None, param_dtype: str | None):
+        if not isinstance(limits, AtomStack) or param_dtype is None:
+            return
+        if len(limits.items) != 2:
+            return self.fail(f"limits must have 2 items, got {len(limits.items)}")
+        low, high = limits.items
+        literal = DTYPES[param_dtype]
+        if not isinstance(low, literal):
+            return self.fail(f"limits must be {param_dtype} literals, got {low.kind}")
+        if not isinstance(high, literal):
+            return self.fail(f"limits must be {param_dtype} literals, got {high.kind}")
+        if low.val > high.val:
+            self.fail("limits low is above high")
 
 
 class UopRewrite:
@@ -59,92 +142,43 @@ class UopRewrite:
         match rhs:
             case Op():
                 self.visit_op(rhs)
+            case AtomInt() | AtomBool():
+                self.names[self.current_name] = self.visit_atom(rhs)
             case _:
                 raise NotImplementedError
 
+    def visit_atom(self, atom: Atom) -> Uop:
+        match atom:
+            case AtomInt(val) | AtomBool(val):
+                return Uop(OpKind.CONST, [], val)
+            case AtomStack(_, items):
+                return Uop(OpKind.STACK, [self.visit_atom(i) for i in items], Attrs())
+            case AtomRef(name):
+                return self.names[name]
+
     def visit_op(self, op: Op):
-        inputs = []
         atoms, attrs = op.atoms, op.attrs
 
+        check = OpValidator(op)
         match op.kind:
             case OpKind.CONST:
-                if len(atoms) != 1:
-                    return self.make_error(
-                        f"const only accepts one input got {len(atoms)}", op.node_id
-                    )
-                if len(attrs) > 0:
-                    return self.make_error(
-                        "const does not accept attributes", op.node_id
-                    )
-                if not isinstance(atoms[0], AtomInt) and not isinstance(
-                    atoms[0], AtomBool
-                ):
-                    return self.make_error("Const only accepts int or bool", op.node_id)
+                check.fail("is not allowed, write the literal alone")
             case OpKind.PARAM:
-                if not (0 < len(atoms) < 3):
-                    return self.make_error("const only accepts one input", op.node_id)
-                if len(attrs) != 3:
-                    return self.make_error(
-                        "param requires addrspace=ALU slot=k dtype=t", op.node_id
-                    )
+                shape = check.src("shape", [AtomStack])
+                limits = check.src("limits", [AtomStack], optional=True)
+                # TODO: After week one this should accept other than alu
+                check.attr_in(ADDRESS_SPACE, (ALU,))
+                check.attr_unsigned(SLOT)
+                param_dtype = check.attr_in(DTYPE, DTYPES)
+                check.no_extra()
+                check.scalar_shape(shape)
+                check.limits(limits, param_dtype)
+        if check.error is not None:
+            return self.make_error(check.error, op.node_id)
 
-                if (s := op.get_attr(address_space)) is None or s != alu:
-                    return self.make_error(
-                        f"param {address_space} must be {alu}, but it is: {s}",
-                        op.node_id,
-                    )
-
-                if (s := op.get_attr(slot)) is not None:
-                    if isinstance(s, int):
-                        raise self.make_error(f"{slot} must be an int", op.node_id)
-                else:
-                    return self.make_error(f"param is missing {slot}", op.node_id)
-
-                if (d := op.get_attr(dtype)) is not None:
-                    if d not in dtypes:
-                        raise self.make_error(
-                            f"param {dtype} must be in {dtypes}", op.node_id
-                        )
-                else:
-                    return self.make_error(f"param is missing {slot}", op.node_id)
-
-                if not isinstance(atoms[0], AtomStack):
-                    return self.make_error("Param only accepts stack", op.node_id)
-
-                if (
-                    verify_attr_only_used_once(op, [address_space, slot, dtype])
-                    is False
-                ):
-                    return self.make_error(
-                        f"Param requires {[address_space, slot, dtype]} to be set once",
-                        op.node_id,
-                    )
-
-        for src in atoms:
-            match src:
-                case AtomInt(val):
-                    inputs.append(Uop(OpKind.CONST, [], val))
-                case AtomBool(val):
-                    inputs.append(Uop(OpKind.CONST, [], val))
-                case AtomStack(_, items):
-                    if len(items) != 0:
-                        raise NotImplementedError
-                    inputs.append(Uop(OpKind.STACK, [], Attrs()))
-                case AtomRef(name):
-                    uop = self.names[name]
-                    inputs.append(uop)
+        inputs = [self.visit_atom(a) for a in atoms]
         self.names[self.current_name] = Uop(
             op.kind,
             inputs,
-            # TODO: check
             attrs,
         )
-
-
-def verify_attr_only_used_once(op: Op, required: list[str]) -> bool:
-    if len(required) != len(op.attrs):
-        return False
-    for attr in required:
-        if op.get_attr(attr) is None:
-            return False
-    return True
