@@ -48,6 +48,7 @@ class OpValidator:
         if self.error is None:
             self.error = f"{self.op.kind} {message}"
 
+    # NOTE: Still not sure if this should do atom kind check or not
     def src(
         self, name: str, kinds: list[type[Atom]], optional: bool = False
     ) -> Atom | None:
@@ -149,12 +150,17 @@ class UopRewrite:
 
     def visit_atom(self, atom: Atom) -> Uop:
         match atom:
-            case AtomInt(val) | AtomBool(val):
+            case AtomInt(_, val) | AtomBool(_, val):
                 return Uop(OpKind.CONST, [], val)
             case AtomStack(_, items):
                 return Uop(OpKind.STACK, [self.visit_atom(i) for i in items], Attrs())
-            case AtomRef(name):
-                return self.names[name]
+            case AtomRef(_, name):
+                uop = self.names.get(name)
+                if uop is not None:
+                    return uop
+                # TODO Placeholder Uop for errors
+                self.make_error(f"Name {name} is not defined", atom.node_id)
+                return Uop(OpKind.ADD, [], {})
 
     def visit_op(self, op: Op):
         atoms, attrs = op.atoms, op.attrs
@@ -173,6 +179,17 @@ class UopRewrite:
                 check.no_extra()
                 check.scalar_shape(shape)
                 check.limits(limits, param_dtype)
+            case OpKind.CALL:
+                check.src("f", [AtomRef, AtomBool, AtomInt])
+            case OpKind.ADD:
+                check.src("x", [AtomRef, AtomBool, AtomInt])
+                check.src("y", [AtomRef, AtomBool, AtomInt])
+                check.no_extra()
+            case OpKind.ASSERT:
+                check.src("x", [AtomRef, AtomBool, AtomInt, AtomStack])
+                check.src("y", [AtomBool, AtomInt, AtomStack])
+                check.no_extra()
+
         if check.error is not None:
             return self.make_error(check.error, op.node_id)
 

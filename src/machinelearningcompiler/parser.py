@@ -84,6 +84,7 @@ type Atom = AtomRef | AtomInt | AtomBool | AtomStack
 @dataclass
 class AtomBase:
     kind: ClassVar[str]
+    node_id: NodeId
 
 
 @dataclass
@@ -107,7 +108,6 @@ class AtomBool(AtomBase):
 @dataclass
 class AtomStack(AtomBase):
     kind: ClassVar[str] = "stack"
-    node_id: NodeId
     items: list[Atom]
 
 
@@ -119,8 +119,13 @@ binding: DEF rhs
 rhs: OP atom* ATTR*   -> op_rhs
    | atom             -> alias
 
-?atom: REF | INT | BOOL | stack
+?atom: reference | integer | boolean | stack
 stack: "[" atom* "]"
+
+# This is only here because I don't think there's a way to get the meta for TOKENS.
+reference: REF
+integer: INT
+boolean: BOOL
 
 
 IDENTIFIER: /[A-Za-z0-9_]+/
@@ -158,15 +163,15 @@ class ToAst(Transformer[Tree, File]):
     def DEF(self, tok: str) -> str:
         return tok.rstrip("= \t\r\n").lstrip("%")
 
-    def REF(self, tok: str) -> AtomRef:
-        return AtomRef(name=str(tok).lstrip("%"))
+    def reference(self, meta: Meta, tok: Token) -> AtomRef:
+        return AtomRef(self.get_node_id(meta), tok.lstrip("%"))
 
-    def INT(self, tok: str) -> AtomInt:
+    def integer(self, meta: Meta, tok: Token) -> AtomInt:
         value = int(tok, 16) if tok.startswith("0x") else int(tok)
-        return AtomInt(value)
+        return AtomInt(self.get_node_id(meta), value)
 
-    def BOOL(self, tok: str) -> AtomBool:
-        return AtomBool(tok == "true")
+    def boolean(self, meta: Meta, tok: Token) -> AtomBool:
+        return AtomBool(self.get_node_id(meta), tok == "true")
 
     @v_args(inline=True)
     def COMMENT(self, tok: Token):
