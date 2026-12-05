@@ -1,6 +1,5 @@
 from dataclasses import dataclass
 from enum import StrEnum, auto
-from typing import ClassVar
 
 from lark import Discard, Lark, Token, Tree
 from lark.tree import Meta
@@ -44,11 +43,6 @@ class Op:
     atoms: list[Atom]
     attrs: list[Attr]
 
-    def get_attr(self, key: str) -> str | None:
-        for attr in self.attrs:
-            if attr.key == key:
-                return attr.value
-
 
 @dataclass
 class Attr:
@@ -83,32 +77,31 @@ type Atom = AtomRef | AtomInt | AtomBool | AtomStack
 
 @dataclass
 class AtomBase:
-    kind: ClassVar[str]
     node_id: NodeId
 
 
 @dataclass
 class AtomRef(AtomBase):
-    kind: ClassVar[str] = "reference"
     name: str
+    label = "reference"
 
 
 @dataclass
 class AtomInt(AtomBase):
-    kind: ClassVar[str] = "int"
     val: int
+    label = "int"
 
 
 @dataclass
 class AtomBool(AtomBase):
-    kind: ClassVar[str] = "bool"
     val: bool
+    label = "bool"
 
 
 @dataclass
 class AtomStack(AtomBase):
-    kind: ClassVar[str] = "stack"
     items: list[Atom]
+    label = "stack"
 
 
 GRAMMAR = r"""

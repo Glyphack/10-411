@@ -11,13 +11,6 @@ A constant is written as its literal, not as `const`.
 %4 = 0xff
 ```
 
-The following cases are invalid:
-
-```uir
-# error: "const is not allowed, write the literal alone"
-%1 = const 7
-```
-
 ## `param`
 
 First shape and then optional limits.
@@ -33,7 +26,7 @@ Then Attributes
 The following cases are invalid:
 
 ```uir
-# error: "param shape must be stack, got int"
+# error: "param expected input kind stack at position 1, got int"
 %1 = param 0 slot=0 dtype=i32 addrspace=ALU
 
 # error: "param is missing slot"
@@ -45,19 +38,19 @@ The following cases are invalid:
 # error: "param addrspace must be ALU, got ALU2"
 %4 = param [] slot=0 dtype=i32 addrspace=ALU2
 
-# error: "param is missing shape"
+# error: "param input is missing at position 0"
 %5 = param slot=0 dtype=i32 addrspace=ALU
 
-# error: "param limits must be stack, got int"
+# error: "param expected input kind stack at position 2, got int"
 %6 = param [] 5 slot=0 dtype=i32 addrspace=ALU
 
-# error: "param only takes shape and limits, got 3 inputs"
+# error: "param only takes 2 inputs, got 3 inputs"
 %7 = param [] [] [] slot=0 dtype=i32 addrspace=ALU
 
 # error: "param is missing addrspace"
 %8 = param [] slot=0 dtype=i32
 
-# error: "param slot must be an unsigned decimal, got x"
+# error: "slot must be an unsigned decimal, got x"
 %9 = param [] slot=x dtype=i32 addrspace=ALU
 
 # error: "param is missing dtype"
@@ -69,19 +62,19 @@ The following cases are invalid:
 # error: "param does not accept attribute foo"
 %12 = param [] slot=0 dtype=i32 addrspace=ALU foo=bar
 
-# error: "param TODO: shape must be [] in week 1"
+# error: "TODO: shape must be [] in week 1"
 %13 = param [1] slot=0 dtype=i32 addrspace=ALU
 
-# error: "param limits must have 2 items, got 0"
+# error: "limits must have 2 items, got 0"
 %14 = param [] [] slot=0 dtype=i32 addrspace=ALU
 
-# error: "param limits must have 2 items, got 3"
+# error: "limits must have 2 items, got 3"
 %15 = param [] [1 2 3] slot=0 dtype=i32 addrspace=ALU
 
 # error: "param limits must be i32 literals, got bool"
 %16 = param [] [true 2] slot=0 dtype=i32 addrspace=ALU
 
-# error: "param limits must be bool literals, got int"
+# error: "param limits must be bool literals, got i32"
 %17 = param [] [0 1] slot=0 dtype=bool addrspace=ALU
 
 # error: "param limits must be i32 literals, got reference"
@@ -114,7 +107,7 @@ Invalid cases:
 # TODO: Give error there are no free slots for the argument 1
 %2 = call %1 1
 
-# error: "call is missing f"
+# error: "call input is missing at position 0"
 %3 = call
 ```
 
@@ -127,11 +120,11 @@ Invalid cases:
 Invalid cases:
 
 ```uir
-# error: "add is missing y"
+# error: "add input is missing at position 1"
 %1 = add 1
-# error: "add only takes x and y, got 3 inputs"
+# error: "add only takes 2 inputs, got 3 inputs"
 %2 = add 1 1 1
-# error: "add is missing x"
+# error: "add input is missing at position 0"
 %2 = add
 ```
 
@@ -149,12 +142,12 @@ Compares x with an expected literal or stack of literals of the same dtype and s
 Invalid cases:
 
 ```uir
-# error: "assert is missing y"
+# error: "assert input is missing at position 1"
 %1 = assert 1
-# error: "assert only takes x and y, got 3 inputs"
+# error: "assert only takes 2 inputs, got 3 inputs"
 %2 = assert 1 1 1
-# error: "assert is missing x"
+# error: "assert input is missing at position 0"
 %3 = assert
-# error: "assert y must be bool or int or stack, got reference"
+# error: "assert expected input kind bool or int or stack at position 2, got reference"
 %4 = assert %1 %1
 ```

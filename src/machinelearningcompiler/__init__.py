@@ -1,17 +1,16 @@
 import sys
 
-from machinelearningcompiler.analyzer import UopRewrite
+from machinelearningcompiler.analyzer import Program, RewriteToUops
 from machinelearningcompiler.parser import parse_file
 from machinelearningcompiler.viz import show
 
 
-def analyze_program(source):
-    program = parse_file(source)
+def analyze_program(source) -> Program:
+    file = parse_file(source)
+    program = Program(file)
+    RewriteToUops(program).visit_file()
 
-    e = UopRewrite(program)
-    e.visit_file()
-
-    return e
+    return program
 
 
 def main() -> None:

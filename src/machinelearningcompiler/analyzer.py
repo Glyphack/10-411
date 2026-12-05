@@ -1,6 +1,6 @@
-from collections.abc import Collection
 from dataclasses import dataclass, field
-from typing import Any
+from enum import StrEnum, auto
+from typing import Self, overload
 
 from machinelearningcompiler.common import CompileError
 from machinelearningcompiler.parser import (
@@ -16,120 +16,144 @@ from machinelearningcompiler.parser import (
     Rhs,
 )
 
+
+@dataclass
+class Diagnostics:
+    errors: list[CompileError] = field(default_factory=list)
+
+    def append(self, error: CompileError):
+        self.errors.append(error)
+
+
+@dataclass
+class Program:
+    file: File
+    diagnostics: Diagnostics = field(default_factory=Diagnostics)
+    names: dict[str, Uop] = field(default_factory=dict)
+
+
+class DType(StrEnum):
+    I32 = auto()
+    BOOL = auto()
+
+
+@dataclass
+class Ty:
+    dtype: DType
+    shape: tuple | tuple[int]
+
+    @classmethod
+    def new_int(cls) -> Self:
+        return cls(DType.I32, ())
+
+    @classmethod
+    def new_bool(cls) -> Self:
+        return cls(DType.BOOL, ())
+
+
 ADDRESS_SPACE = "addrspace"
+ALU = "ALU"
 SLOT = "slot"
 DTYPE = "dtype"
-ALU = "ALU"
 
-DTYPES = {"i32": AtomInt, "bool": AtomBool}
+
+class AddressSpace(StrEnum):
+    ALU = "ALU"
+
+
+@dataclass
+class ParamArg:
+    address_space: AddressSpace
+    dtype: DType
+    slot: int
+
+
+type ConstArg = int | bool
 
 
 @dataclass
 class Uop:
-    op: OpKind
-    inputs: list[Uop]
-    # Attrs | int | bool
-    arg: Any
-
-
-class Attrs(dict):
-    def __hash__(self):
-        return hash(tuple(sorted(self.items())))
+    kind: OpKind
+    src: list[Uop]
+    arg: ParamArg | ConstArg | None
 
 
 @dataclass
-class OpValidator:
+class OpUnpack:
     op: Op
+    cursor: int = 0
+    seen_attr: set[str] = field(default_factory=set)
     error: str | None = None
-    src_names: list[str] = field(default_factory=list)
-    attr_keys: list[str] = field(default_factory=list)
 
     def fail(self, message: str):
         if self.error is None:
             self.error = f"{self.op.kind} {message}"
 
-    # NOTE: Still not sure if this should do atom kind check or not
-    def src(
-        self, name: str, kinds: list[type[Atom]], optional: bool = False
-    ) -> Atom | None:
-        index = len(self.src_names)
-        self.src_names.append(name)
-        if index >= len(self.op.atoms):
-            if not optional:
-                self.fail(f"is missing {name}")
+    def next_atom(self, optional: bool = False) -> None | Atom:
+        if len(self.op.atoms) <= self.cursor:
+            if optional is False:
+                self.fail(f"input is missing at position {self.cursor}")
             return None
-        atom = self.op.atoms[index]
-        for kind in kinds:
-            if isinstance(atom, kind):
-                return atom
-        expected = " or ".join(k.kind for k in kinds)
-        self.fail(f"{name} must be {expected}, got {atom.kind}")
+        v = self.op.atoms[self.cursor]
+        self.cursor += 1
+        return v
+
+    def next_atom_kind[T: Atom](
+        self, expected_kinds: list[type[T]], optional: bool = False
+    ) -> None | T:
+        n = self.next_atom(optional)
+        if n is None:
+            return
+        for kind in expected_kinds:
+            if isinstance(n, kind):
+                return n
+        expected = " or ".join(k.label for k in expected_kinds)
+        self.fail(
+            f"expected input kind {expected} at position {self.cursor}, got {n.label}"
+        )
         return None
 
-    def attr(self, key: str) -> str | None:
-        self.attr_keys.append(key)
-        values = [a.value for a in self.op.attrs if a.key == key]
-        if len(values) == 0:
+    @overload
+    def attr(self, key: str) -> str | None: ...
+    @overload
+    def attr[E: StrEnum](self, key: str, allowed: type[E]) -> E | None: ...
+    def attr[E: StrEnum](
+        self, key: str, allowed: type[E] | None = None
+    ) -> E | str | None:
+        self.seen_attr.add(key)
+        v = None
+        for attr in self.op.attrs:
+            if attr.key == key:
+                v = attr.value
+        if v is None:
             self.fail(f"is missing {key}")
-            return None
-        if len(values) > 1:
-            self.fail(f"sets {key} more than once")
-            return None
-        return values[0]
-
-    def attr_in(self, key: str, allowed: Collection[str]) -> str | None:
-        value = self.attr(key)
-        if value is None or value in allowed:
-            return value
-        self.fail(f"{key} must be {' or '.join(allowed)}, got {value}")
-        return None
-
-    def attr_unsigned(self, key: str):
-        value = self.attr(key)
-        if value is None or value.isdecimal():
             return
-        self.fail(f"{key} must be an unsigned decimal, got {value}")
+        if allowed and v not in allowed:
+            self.fail(f"{key} must be {' or '.join(allowed)}, got {v}")
+        return v
 
-    def no_extra(self):
-        if len(self.op.atoms) > len(self.src_names):
-            names = " and ".join(self.src_names)
-            self.fail(f"only takes {names}, got {len(self.op.atoms)} inputs")
+    def validate(self):
+        if len(self.op.atoms) > self.cursor:
+            self.fail(
+                f"only takes {self.cursor} inputs, got {len(self.op.atoms)} inputs"
+            )
         for a in self.op.attrs:
-            if a.key in self.attr_keys:
+            if a.key in self.seen_attr:
                 continue
-            return self.fail(f"does not accept attribute {a.key}")
-
-    def scalar_shape(self, shape: Atom | None):
-        if not isinstance(shape, AtomStack) or len(shape.items) == 0:
-            return
-        self.fail("TODO: shape must be [] in week 1")
-
-    def limits(self, limits: Atom | None, param_dtype: str | None):
-        if not isinstance(limits, AtomStack) or param_dtype is None:
-            return
-        if len(limits.items) != 2:
-            return self.fail(f"limits must have 2 items, got {len(limits.items)}")
-        low, high = limits.items
-        literal = DTYPES[param_dtype]
-        if not isinstance(low, literal):
-            return self.fail(f"limits must be {param_dtype} literals, got {low.kind}")
-        if not isinstance(high, literal):
-            return self.fail(f"limits must be {param_dtype} literals, got {high.kind}")
-        if low.val > high.val:
-            self.fail("limits low is above high")
+            self.fail(f"does not accept attribute {a.key}")
+        return self.error is None
 
 
-class UopRewrite:
-    def __init__(self, file: File):
-        self.names: dict[str, Uop] = {}
+class RewriteToUops:
+    def __init__(self, program: Program):
+        self.program = program
+        self.file = program.file
         self.current_name: str = ""
-        self.file = file
-        self.errors: list[CompileError] = []
 
     def make_error(self, message: str, node_id: int):
         span = self.file.node_spans[node_id]
         e = CompileError(message, span)
-        self.errors.append(e)
+        self.program.diagnostics.append(e)
 
     def visit_file(self):
         for binding in self.file.bindings:
@@ -144,58 +168,134 @@ class UopRewrite:
             case Op():
                 self.visit_op(rhs)
             case AtomInt() | AtomBool():
-                self.names[self.current_name] = self.visit_atom(rhs)
+                uop = self.visit_atom(rhs)
+                if uop is None:
+                    return
+                self.program.names[self.current_name] = uop
             case _:
                 raise NotImplementedError
 
-    def visit_atom(self, atom: Atom) -> Uop:
+    def visit_atom(self, atom: Atom) -> Uop | None:
         match atom:
             case AtomInt(_, val) | AtomBool(_, val):
                 return Uop(OpKind.CONST, [], val)
             case AtomStack(_, items):
-                return Uop(OpKind.STACK, [self.visit_atom(i) for i in items], Attrs())
+                s = []
+                for i in items:
+                    a = self.visit_atom(i)
+                    if a is None:
+                        return None
+                    s.append(a)
+                return Uop(OpKind.STACK, s, None)
             case AtomRef(_, name):
-                uop = self.names.get(name)
+                uop = self.program.names.get(name)
                 if uop is not None:
                     return uop
-                # TODO Placeholder Uop for errors
                 self.make_error(f"Name {name} is not defined", atom.node_id)
-                return Uop(OpKind.ADD, [], {})
+                # TODO Placeholder Uop for errors
+                return None
 
     def visit_op(self, op: Op):
-        atoms, attrs = op.atoms, op.attrs
-
-        check = OpValidator(op)
+        # TODO: Check attribute is set more than once
+        args = None
+        srcs = []
+        node_id = op.node_id
+        unpacker = OpUnpack(op)
         match op.kind:
             case OpKind.CONST:
-                check.fail("is not allowed, write the literal alone")
+                x = unpacker.next_atom_kind([AtomInt, AtomBool])
+                if x is None:
+                    return
+                args = x.val
             case OpKind.PARAM:
-                shape = check.src("shape", [AtomStack])
-                limits = check.src("limits", [AtomStack], optional=True)
-                # TODO: After week one this should accept other than alu
-                check.attr_in(ADDRESS_SPACE, (ALU,))
-                check.attr_unsigned(SLOT)
-                param_dtype = check.attr_in(DTYPE, DTYPES)
-                check.no_extra()
-                check.scalar_shape(shape)
-                check.limits(limits, param_dtype)
+                shape = unpacker.next_atom_kind([AtomStack])
+                limits = unpacker.next_atom_kind([AtomStack], True)
+                address_space = unpacker.attr(ADDRESS_SPACE, AddressSpace)
+                slot = unpacker.attr(SLOT)
+                dtype = unpacker.attr(DTYPE, DType)
+                if unpacker.validate() is False and unpacker.error:
+                    return self.make_error(unpacker.error, node_id)
+                assert (
+                    address_space is not None
+                    and slot is not None
+                    and shape is not None
+                    and dtype is not None
+                )
+
+                if len(shape.items) != 0:
+                    self.make_error("TODO: shape must be [] in week 1", node_id)
+                if limits is not None and len(limits.items) != 2:
+                    return self.make_error(
+                        f"limits must have 2 items, got {len(limits.items)}",
+                        node_id,
+                    )
+                if not slot.isdecimal():
+                    return self.make_error(
+                        f"{SLOT} must be an unsigned decimal, got {slot}", node_id
+                    )
+
+                args = ParamArg(address_space, dtype, int(slot))
             case OpKind.CALL:
-                check.src("f", [AtomRef, AtomBool, AtomInt])
+                body = unpacker.next_atom()
+
+                if body and (b := self.visit_atom(body)) is not None:
+                    srcs.append(b)
+                n = unpacker.next_atom(True)
+                while n is not None:
+                    if (b := self.visit_atom(n)) is not None:
+                        srcs.append(b)
+                    n = unpacker.next_atom(True)
+                    # TODO: Check args match with function params
+                if unpacker.validate() is False and unpacker.error:
+                    return self.make_error(unpacker.error, node_id)
+                unpacker.validate()
             case OpKind.ADD:
-                check.src("x", [AtomRef, AtomBool, AtomInt])
-                check.src("y", [AtomRef, AtomBool, AtomInt])
-                check.no_extra()
+                unpacker.next_atom()
+                unpacker.next_atom()
+                unpacker.validate()
             case OpKind.ASSERT:
-                check.src("x", [AtomRef, AtomBool, AtomInt, AtomStack])
-                check.src("y", [AtomBool, AtomInt, AtomStack])
-                check.no_extra()
+                unpacker.next_atom_kind([AtomRef, AtomBool, AtomInt, AtomStack])
+                unpacker.next_atom_kind([AtomBool, AtomInt, AtomStack])
+                unpacker.validate()
+            case _:
+                raise NotImplementedError
 
-        if check.error is not None:
-            return self.make_error(check.error, op.node_id)
+        if unpacker.error is not None:
+            return self.make_error(unpacker.error, node_id)
 
-        inputs = [self.visit_atom(a) for a in atoms]
-        self.names[self.current_name] = Uop(
+        self.program.names[self.current_name] = Uop(
             op.kind,
-            inputs,
-            attrs,
+            srcs,
+            args,
         )
+
+
+def infer_type(program: Program, up: Uop) -> Ty:
+    match up.kind:
+        case OpKind.CONST:
+            val = up.arg
+            if isinstance(val, bool):
+                return Ty.new_bool()
+            elif isinstance(val, int):
+                return Ty.new_int()
+            else:
+                raise NotImplementedError
+        case OpKind.PARAM:
+            # TODO: Here we should return a ParamTy or something and then in the CALL check check that the function body is taking params.
+            raise NotImplementedError
+        case OpKind.CALL:
+            return infer_type(program, up.src[0])
+        case OpKind.ADD:
+            t1 = infer_type(program, up.src[0])
+            t2 = infer_type(program, up.src[1])
+            if not is_compatible(t1, t2):
+                raise NotImplementedError
+            return t1
+        case OpKind.ASSERT:
+            return Ty.new_bool()
+        case _:
+            raise NotImplementedError
+
+
+def is_compatible(t1: Ty, t2: Ty):
+    return t1 == t2

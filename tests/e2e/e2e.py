@@ -80,7 +80,7 @@ for path in sorted(Path("tests/e2e").glob("*.md")):
         comments = t.file.comments
         matched_asserts = []
 
-        for e in t.errors:
+        for e in t.diagnostics.errors:
             error_line = e.node_span.meta.line
             assert_line_number = error_line - 1
             assert_line = comments.get(assert_line_number, "")
