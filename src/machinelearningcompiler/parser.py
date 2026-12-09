@@ -46,6 +46,7 @@ class Op:
 
 @dataclass
 class Attr:
+    node_id: NodeId
     key: str
     value: str
 
@@ -89,7 +90,7 @@ class AtomRef(AtomBase):
 @dataclass
 class AtomInt(AtomBase):
     val: int
-    label = "int"
+    label = "i32"
 
 
 @dataclass
@@ -109,7 +110,7 @@ file: (binding | COMMENT)+
 
 binding: DEF rhs
 
-rhs: OP atom* ATTR*   -> op_rhs
+rhs: OP atom* attr*   -> op_rhs
    | atom             -> alias
 
 ?atom: reference | integer | boolean | stack
@@ -119,6 +120,7 @@ stack: "[" atom* "]"
 reference: REF
 integer: INT
 boolean: BOOL
+attr: ATTR
 
 
 IDENTIFIER: /[A-Za-z0-9_]+/
@@ -176,9 +178,9 @@ class ToAst(Transformer[Tree, File]):
     def OP(self, tok: str) -> OpKind:
         return OpKind(tok)
 
-    def ATTR(self, tok: str) -> Attr:
+    def attr(self, meta: Meta, tok: Token) -> Attr:
         key, value = tok.split("=", 1)
-        return Attr(key, value)
+        return Attr(self.get_node_id(meta), key, value)
 
     def stack(self, meta: Meta, *items: Atom) -> AtomStack:
         return AtomStack(self.get_node_id(meta), list(items))

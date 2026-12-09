@@ -9,6 +9,7 @@ import mistletoe
 import mistletoe.span_token
 
 from machinelearningcompiler import analyze_program
+from machinelearningcompiler.analyzer import infer_type
 
 CONTEXT_LINES = 2
 
@@ -123,6 +124,28 @@ for path in sorted(Path("tests/e2e").glob("*.md")):
                     "asserted error did not happen on the next line, remove it",
                 )
             )
+
+        for line, comment in comments.items():
+            if comment.startswith("# type("):
+                start = len("# type(")
+                end = comment.find(")")
+                name = comment[start:end]
+                name = name.lstrip("%")
+                uop = t.names[name]
+                ty = infer_type(t, uop)
+                expected = comment.split("`")[1]
+
+                if str(ty) != expected:
+                    actions.append(
+                        SnapshotAction(
+                            ActionKind.CHANGE,
+                            path,
+                            fence_line + line,
+                            expected,
+                            f"type mismatch. Expected: `{expected}` Got: `{ty}`",
+                        )
+                    )
+
 
 actions.sort(key=lambda a: (a.path, a.line))
 
