@@ -44,7 +44,7 @@ class DType(StrEnum):
                 return AtomBool
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=True)
 class Ty:
     dtype: DType
     shape: tuple | tuple[int]
@@ -186,24 +186,35 @@ class RewriteToUops:
             self.visit_binding(binding)
 
     def visit_binding(self, binding: Binding):
+        if binding.lhs in self.program.names:
+            return self.make_error(
+                f"Name {binding.lhs} is already defined", binding.node_id
+            )
         self.current_name = binding.lhs
-        self.visit_rhs(binding.rhs)
+        uop = self.visit_rhs(binding.rhs)
+        if uop is None:
+            return
 
-    def visit_rhs(self, rhs: Rhs):
+        res = infer_type(self.program, uop)
+        if isinstance(res, TyError):
+            self.make_error(res.message, binding.node_id)
+
+        self.program.names[self.current_name] = uop
+
+    def visit_rhs(self, rhs: Rhs) -> Uop | None:
         match rhs:
             case Op():
-                self.visit_op(rhs)
-            case AtomInt() | AtomBool():
-                uop = self.visit_atom(rhs)
-                if uop is None:
-                    return
-                self.program.names[self.current_name] = uop
+                return self.visit_op(rhs)
+            case AtomInt() | AtomBool() | AtomStack() | AtomRef():
+                return self.visit_atom(rhs)
             case _:
-                raise NotImplementedError
+                assert_never(rhs)
 
     def visit_atom(self, atom: Atom) -> Uop | None:
         match atom:
-            case AtomInt(_, val) | AtomBool(_, val):
+            case AtomInt(_, val):
+                return Uop(OpKind.CONST, [], val)
+            case AtomBool(_, val):
                 return Uop(OpKind.CONST, [], val)
             case AtomStack(_, items):
                 s = []
@@ -229,7 +240,7 @@ class RewriteToUops:
                 srcs.append(uop)
         return srcs
 
-    def visit_op(self, op: Op):
+    def visit_op(self, op: Op) -> Uop | None:
         args = None
         srcs = []
         node_id = op.node_id
@@ -298,7 +309,6 @@ class RewriteToUops:
                 | OpKind.XOR
                 | OpKind.SHL
                 | OpKind.CMPLT
-                | OpKind.WHERE
             ):
                 unpacker.next_atom()
                 unpacker.next_atom()
@@ -319,8 +329,12 @@ class RewriteToUops:
                 if len(srcs) < 1:
                     return self.make_error("STACK elements cannot be empty", node_id)
                 t1 = infer_type(self.program, srcs[0])
+                if isinstance(t1, TyError):
+                    return self.make_error(t1.message, node_id)
                 for e in srcs:
                     t2 = infer_type(self.program, e)
+                    if isinstance(t2, TyError):
+                        return self.make_error(t2.message, node_id)
                     if t1.shape != t2.shape:
                         return self.make_error(
                             f"STACK elements must have same shape. {t1.shape} != {t2.shape}",
@@ -339,9 +353,17 @@ class RewriteToUops:
                     return self.make_error(unpacker.error, node_id)
                 args = DType(dtype)
                 srcs = self.visit_atoms(op.atoms)
+            case OpKind.WHERE:
+                _cond = unpacker.next_atom()
+                _true_branch = unpacker.next_atom()
+                _false_branch = unpacker.next_atom()
+                if unpacker.validate() is False and unpacker.error:
+                    return self.make_error(unpacker.error, node_id)
+                srcs = self.visit_atoms(op.atoms)
+
             case OpKind.INDEX:
                 unpacker.next_atom_kind([AtomRef, AtomStack])
-                unpacker.next_atom_kind([AtomInt])
+                unpacker.next_atom_kind([AtomInt, AtomRef])
                 if unpacker.validate() is False and unpacker.error:
                     return self.make_error(unpacker.error, node_id)
                 srcs = self.visit_atoms(op.atoms)
@@ -355,7 +377,12 @@ class RewriteToUops:
         )
 
 
-def infer_type(program: Program, up: Uop) -> Ty:
+@dataclass
+class TyError:
+    message: str
+
+
+def infer_type(program: Program, up: Uop) -> Ty | TyError:
     match up.kind:
         case OpKind.CONST:
             val = up.arg
@@ -372,10 +399,15 @@ def infer_type(program: Program, up: Uop) -> Ty:
         case OpKind.ADD:
             t1 = infer_type(program, up.src[0])
             t2 = infer_type(program, up.src[1])
+            if isinstance(t1, TyError):
+                return t1
+            if isinstance(t2, TyError):
+                return t2
+            print(t1, t2)
             if not t1.is_compatible(t2):
-                raise NotImplementedError
+                return TyError(f"Types {t1} and {t2} are not compatible")
             return t1
         case OpKind.ASSERT:
             return Ty.new_bool()
         case _:
-            raise NotImplementedError
+            raise NotImplementedError(up)
