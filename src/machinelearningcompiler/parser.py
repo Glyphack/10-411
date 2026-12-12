@@ -43,6 +43,9 @@ class Op:
     atoms: list[Atom]
     attrs: list[Attr]
 
+    def attr(self, key: str) -> str:
+        return next(a.value for a in self.attrs if a.key == key)
+
 
 @dataclass
 class Attr:
