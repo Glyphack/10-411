@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>UIR graph</title>
+<link rel="stylesheet" href="https://pyscript.net/releases/2026.7.3/core.css">
+<script type="module" src="https://pyscript.net/releases/2026.7.3/core.js"></script>
+<style>
+  body {
+    margin: 0;
+    font-family: system-ui, sans-serif;
+  }
+  main {
+    display: grid;
+    grid-template-columns: 420px 1fr;
+    height: 100vh;
+  }
+  .left {
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid #ddd;
+    min-height: 0;
+  }
+  #editor {
+    flex: 1;
+    border: none;
+    outline: none;
+    resize: none;
+    padding: 12px;
+    font: 14px/1.5 ui-monospace, Menlo, monospace;
+  }
+  #errors {
+    margin: 0;
+    padding: 12px;
+    max-height: 40%;
+    overflow: auto;
+    border-top: 1px solid #ddd;
+    background: #fafafa;
+    color: #b00020;
+    font: 13px/1.4 ui-monospace, Menlo, monospace;
+    white-space: pre-wrap;
+  }
+  #errors.ok {
+    color: #666;
+  }
+  #graph {
+    overflow: auto;
+    background: #f6f7f9;
+  }
+  #graph.stale {
+    opacity: 0.35;
+  }
+</style>
+</head>
+<body>
+<main>
+  <section class="left">
+    <textarea id="editor" spellcheck="false">%x = param [] slot=0 dtype=i32 addrspace=ALU
+%g = add %x %x
+%inner = call %g 5
+%f = add %x %inner
+%v = call %f 3
+%t = assert %v 13
+</textarea>
+    <pre id="errors" class="ok">Loading Python...</pre>
+  </section>
+  <section id="graph"></section>
+</main>
+<script type="application/json" id="sources">__SOURCES__</script>
+<script type="py" config='{
+  "packages": ["lark"],
+  "js_modules": {"main": {"https://cdn.jsdelivr.net/npm/@viz-js/viz@3.32.0/dist/viz.js": "graphviz"}}
+}'>
+__PAGE__
+</script>
+</body>
+</html>

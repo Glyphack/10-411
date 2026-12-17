@@ -1,3 +1,2 @@
 #!/bin/sh
-
-uv run ./src/10_411/__init__.py
+exec uv run --project "$(dirname "$0")" machinelearningcompiler "$@"

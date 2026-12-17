@@ -1,0 +1,31 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.14"
+# dependencies = []
+# ///
+"""Open a page with a UIR editor that shows the graph from viz.to_dot.
+
+The page runs the compiler from src/ in the browser with PyScript, and draws
+the DOT text with Graphviz built for the browser. It holds a copy of the
+source, so run this again after a change to the compiler.
+"""
+
+import json
+import tempfile
+import webbrowser
+from pathlib import Path
+
+tools = Path(__file__).resolve().parent
+package = tools.parent / "src" / "machinelearningcompiler"
+sources = {p.name: p.read_text() for p in sorted(package.glob("*.py"))}
+
+page = (
+    (tools / "web_editor" / "page.html")
+    .read_text()
+    .replace("__PAGE__", (tools / "web_editor" / "page.py").read_text())
+    .replace("__SOURCES__", json.dumps(sources).replace("</", "<\\/"))
+)
+out = Path(tempfile.gettempdir()) / "10-411-web-editor.html"
+out.write_text(page)
+webbrowser.open(out.as_uri())
+print(out)

@@ -6,8 +6,11 @@ run = [
   "uv run ty check",
   "uv run ruff check",
   "uv run ruff format --check",
-  "uv run tests/e2e/e2e.py",
+  "uv run pytest",
 ]
 
+[tasks.test]
+run = "uv run pytest --durations=0"
+
 [tasks.test-update]
-run = "uv run tests/e2e/e2e.py --update-all"
+run = "uv run pytest --update-all"

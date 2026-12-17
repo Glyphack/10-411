@@ -4,17 +4,17 @@ import tempfile
 import webbrowser
 from pathlib import Path
 
-from machinelearningcompiler.analyzer import Uop
+from machinelearningcompiler.uop import AnyUop
 
 
-def to_dot(names: dict[str, Uop]) -> str:
+def to_dot(names: dict[str, AnyUop]) -> str:
     order, seen = [], set()
 
     def walk(u):
         if id(u) in seen:
             return
         seen.add(id(u))
-        for s in u.inputs:
+        for s in u.src:
             walk(s)
         order.append(u)
 
@@ -29,17 +29,17 @@ def to_dot(names: dict[str, Uop]) -> str:
         '  node [shape=box, fontname="monospace"];',
     ]
     for i, u in enumerate(order):
-        text = str(u.op) if u.arg in (None, {}) else f"{u.op}\\n{u.arg!r}"
+        text = str(u.kind) if u.arg in (None, {}) else f"{u.kind}\\n{u.arg!r}"
         text = text.replace('"', "'")
         out.append(f'  n{i} [label="{text}"];')
-        for pos, s in enumerate(u.inputs):
+        for pos, s in enumerate(u.src):
             out.append(f'  n{num[id(s)]} -> n{i} [label="{pos}"];')
     out.append("}")
     return "\n".join(out)
 
 
 def show(
-    names: dict[str, Uop], path: str | None = None, open_viewer: bool = True
+    names: dict[str, AnyUop], path: str | None = None, open_viewer: bool = True
 ) -> Path:
     if shutil.which("dot") is None:
         raise RuntimeError("Graphviz is not installed: the `dot` command was not found")
