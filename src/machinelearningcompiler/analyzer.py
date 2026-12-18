@@ -1,7 +1,7 @@
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache
-from typing import Self, assert_never
+from typing import Literal, Self, assert_never
 
 from machinelearningcompiler.common import CompileError
 from machinelearningcompiler.parser import (
@@ -18,6 +18,8 @@ from machinelearningcompiler.parser import (
 )
 from machinelearningcompiler.uop import (
     I32,
+    I32_MAX,
+    I32_MIN,
     UOP_CLASSES,
     Add,
     AnyUop,
@@ -42,9 +44,6 @@ from machinelearningcompiler.uop import (
     Xor,
 )
 
-I32_MIN = -(2**31)
-I32_MAX = 2**31 - 1
-
 
 @dataclass
 class Diagnostics:
@@ -60,46 +59,85 @@ class Program:
     diagnostics: Diagnostics = field(default_factory=Diagnostics)
     names: dict[str, AnyUop] = field(default_factory=dict)
 
+    def __bool__(self) -> Literal[True]:
+        return True
 
-@dataclass(frozen=True, eq=True)
+
+@dataclass(frozen=True)
 class Ty:
     dtype: DType
-    shape: tuple | tuple[int]
-    bounds: list[int]
+    shape: tuple[int, ...]
+    bounds: tuple[int, int]
 
     @classmethod
     def new_int(cls, v: int) -> Self:
-        return cls(DType.I32, (), [v, v])
+        return cls(DType.I32, (), (v, v))
 
     @classmethod
     def new_bool(cls, v: bool) -> Self:
-        return cls(DType.BOOL, (), [int(v), int(v)])
+        return cls(DType.BOOL, (), (int(v), int(v)))
+
+    @classmethod
+    def unbounded(cls, dtype: DType, shape: tuple[int, ...]) -> Self:
+        range = dtype.full_range()
+        return cls(dtype, shape, range)
+
+    @property
+    def low(self) -> int:
+        return self.bounds[0]
+
+    @property
+    def high(self) -> int:
+        return self.bounds[1]
 
     def fixed(self) -> int | None:
-        low, high = self.bounds
-        if low != high:
+        if self.low != self.high:
             return None
-        return low
+        return self.low
 
-    def is_compatible(self: Ty, t2: Ty):
-        return self.dtype == t2.dtype and self.shape == t2.shape
+    def is_i32(self) -> bool:
+        return self.dtype == DType.I32
 
-    def with_bounds(self, low: int, high: int) -> Ty:
-        if self.dtype == DType.BOOL:
-            if low == 0 and high == 0:
-                return Ty(self.dtype, self.shape, [0, 0])
-            if low > 0 or high < 0:
-                return Ty(self.dtype, self.shape, [1, 1])
-            return Ty(self.dtype, self.shape, [0, 1])
-        if low < I32_MIN or high > I32_MAX:
-            return Ty(self.dtype, self.shape, [I32_MIN, I32_MAX])
-        return Ty(self.dtype, self.shape, [low, high])
+    def is_bool(self) -> bool:
+        return self.dtype == DType.BOOL
 
-    def __str__(self):
-        return f"{self.dtype}, {self.shape}, {self.bounds}"
+    def is_scalar(self) -> bool:
+        return self.shape == ()
 
-    def elm_count(self):
+    def is_vector(self) -> bool:
+        return len(self.shape) == 1
+
+    def same_dtype(self, other: Ty) -> bool:
+        return self.dtype == other.dtype
+
+    def same_shape(self, other: Ty) -> bool:
+        return self.shape == other.shape
+
+    def is_compatible(self, other: Ty) -> bool:
+        return self.same_dtype(other) and self.same_shape(other)
+
+    def is_within_bounds_of(self, other: Ty) -> bool:
+        return self.low >= other.low and self.high <= other.high
+
+    def elm_count(self) -> int:
         return math.prod(self.shape)
+
+    def with_bounds(self, low: int, high: int) -> Self:
+        if self.is_bool():
+            if low == 0 and high == 0:
+                return replace(self, bounds=(0, 0))
+            if low > 0 or high < 0:
+                return replace(self, bounds=(1, 1))
+            return replace(self, bounds=(0, 1))
+        if low < I32_MIN or high > I32_MAX:
+            return replace(self, bounds=(I32_MIN, I32_MAX))
+        return replace(self, bounds=(low, high))
+
+    def __str__(self) -> str:
+        return f"{self.dtype}, {self.shape}, [{self.low}, {self.high}]"
+
+    def __bool__(self) -> Literal[True]:
+        return True
 
 
 class RewriteToUops:
@@ -110,8 +148,7 @@ class RewriteToUops:
 
     def make_error(self, message: str, node_id: int):
         span = self.file.node_spans[node_id]
-        e = CompileError(message, span)
-        self.program.diagnostics.append(e)
+        self.program.diagnostics.append(CompileError.at(message, span))
 
     def visit_file(self):
         for binding in self.file.bindings:
@@ -128,8 +165,8 @@ class RewriteToUops:
             return
 
         res = infer_type(uop)
-        if isinstance(res, TyError):
-            self.make_error(res.message, binding.node_id)
+        if not res:
+            return self.make_error(res.message, binding.node_id)
 
         self.program.names[self.current_name] = uop
 
@@ -164,9 +201,11 @@ class RewriteToUops:
 
     def visit_op(self, op: Op) -> AnyUop | None:
         cls = UOP_CLASSES[op.kind]
-        error = cls.form.check(op) or cls.check(op)
+        error = cls.form.check(op)
+        if error is None:
+            error = cls.check(op)
         if error is not None:
-            return self.make_error(error, op.node_id)
+            return self.make_error(error.message, op.node_id)
         srcs = []
         failed = False
         for atom in op.atoms:
@@ -180,25 +219,22 @@ class RewriteToUops:
         return cls(op.kind, tuple(srcs), cls.make_arg(op))
 
 
-@dataclass
-class TyError:
-    message: str
-
-
-def infer_same_type(x: AnyUop, y: AnyUop) -> tuple[Ty, Ty] | TyError:
+def infer_same_type(x: AnyUop, y: AnyUop) -> tuple[Ty, Ty] | CompileError:
     t1 = infer_type(x)
-    if isinstance(t1, TyError):
+    if not t1:
         return t1
     t2 = infer_type(y)
-    if isinstance(t2, TyError):
+    if not t2:
         return t2
     if not t1.is_compatible(t2):
-        return TyError(f"Types {t1} and {t2} are not compatible")
+        return CompileError(f"Types {t1} and {t2} are not compatible")
     return t1, t2
 
 
 def binary_bounds(
-    up: Add | Mul | Max | Xor | Div | Mod | Shl | Cmplt, x: list[int], y: list[int]
+    up: Add | Mul | Max | Xor | Div | Mod | Shl | Cmplt,
+    x: tuple[int, int],
+    y: tuple[int, int],
 ) -> tuple[int, int]:
     (a, b), (c, d) = x, y
     match up:
@@ -246,94 +282,128 @@ def binary_bounds(
 
 
 @cache
-def infer_type(up: AnyUop) -> Ty | TyError:
+def infer_type(up: AnyUop) -> Ty | CompileError:
     match up:
         case Const(value=Bool(v)):
             return Ty.new_bool(v)
         case Const(value=I32(v)):
             return Ty.new_int(v)
-        case Param(dtype=dtype, shape=shape, limits=limits):
-            if limits is None:
-                return Ty(dtype, shape, []).with_bounds(I32_MIN, I32_MAX)
-            return Ty(dtype, shape, list(limits))
-        case Call(body=body):
-            # TODO param check
+        case Param(dtype=dtype, shape=shape, bounds=bounds):
+            if bounds is None:
+                return Ty.unbounded(dtype, shape)
+            return Ty(dtype, shape, bounds)
+        case Call(body=body, args=args):
+            params = body.get_params()
+            slots = {}
+
+            for param in params:
+                if param.slot not in slots:
+                    slots[param.slot] = infer_type(param)
+                else:
+                    return CompileError(
+                        f"Slot {param.slot} used twice: {slots[param.slot]} and {param.arg}"
+                    )
+
+            for slot, arg in enumerate(args):
+                expected = slots.get(slot)
+                if not expected:
+                    return CompileError(
+                        f"argument provided for slot {slot} but there's no parameter expected here"
+                    )
+
+                arg_type = infer_type(arg)
+                if not arg_type:
+                    return arg_type
+
+                if not arg_type.is_compatible(
+                    expected
+                ) or not arg_type.is_within_bounds_of(expected):
+                    return CompileError(
+                        f"Provided arg type is not compatible for parameter in slot {slot}. Expected `{expected}` Provided `{arg_type}`"
+                    )
+
             return infer_type(body)
         case Stack(items=items):
             types = []
             for item in items:
                 t = infer_type(item)
-                if isinstance(t, TyError):
+                if not t:
                     return t
                 types.append(t)
             first = types[0]
             for t in types:
-                if t.shape != first.shape:
-                    return TyError(
+                if not t.same_shape(first):
+                    return CompileError(
                         f"STACK elements must have same shape. {first.shape} != {t.shape}",
                     )
-                if t.dtype != first.dtype:
-                    return TyError(
+                if not t.same_dtype(first):
+                    return CompileError(
                         f"STACK elements must have same dtype. {first.dtype} != {t.dtype}",
                     )
-            low = min(t.bounds[0] for t in types)
-            high = max(t.bounds[1] for t in types)
-            return Ty(first.dtype, (len(types),), [low, high])
+            low = min(t.low for t in types)
+            high = max(t.high for t in types)
+            return Ty(first.dtype, (len(types),), (low, high))
         case Index(vector=vector, index=index):
             tv = infer_type(vector)
-            if isinstance(tv, TyError):
+            if not tv:
                 return tv
             ti = infer_type(index)
-            if isinstance(ti, TyError):
+            if not ti:
                 return ti
-            if len(tv.shape) != 1:
-                return TyError(f"index needs a vector, got shape {tv.shape}")
-            if ti.dtype != DType.I32 or ti.shape != ():
-                return TyError(f"index position must be an i32 scalar, got {ti}")
-            # TODO: bound check
-            return Ty(tv.dtype, (), tv.bounds)
+            if not tv.is_vector():
+                return CompileError(f"index needs a vector, got shape {tv.shape}")
+            if not ti.is_i32() or not ti.is_scalar():
+                return CompileError(f"index position must be an i32 scalar, got {ti}")
+
+            last = tv.shape[0] - 1
+            if ti.low < 0 or ti.high > last:
+                return CompileError(
+                    f"index out of bounds, must be within (0, {last}) got {ti.bounds}"
+                )
+
+            return replace(tv, shape=())
         case Cast(x=x, dtype=dtype):
             t = infer_type(x)
-            if isinstance(t, TyError):
+            if not t:
                 return t
             if dtype == DType.BOOL:
-                return Ty(dtype, t.shape, [0, 1])
-            return Ty(dtype, t.shape, t.bounds)
+                return Ty.unbounded(dtype, t.shape)
+            return replace(t, dtype=dtype)
         case Add(x=x, y=y) | Mul(x=x, y=y) | Max(x=x, y=y) | Xor(x=x, y=y):
             types = infer_same_type(x, y)
-            if isinstance(types, TyError):
+            if not types:
                 return types
             tx, ty = types
             low, high = binary_bounds(up, tx.bounds, ty.bounds)
             return tx.with_bounds(low, high)
         case Div(x=x, y=y) | Mod(x=x, y=y) | Shl(x=x, y=y):
             types = infer_same_type(x, y)
-            if isinstance(types, TyError):
+            if not types:
                 return types
             tx, ty = types
-            if tx.dtype != DType.I32:
-                return TyError(f"{up.kind} needs i32 inputs, got {tx.dtype}")
+            if not tx.is_i32():
+                return CompileError(f"{up.kind} needs i32 inputs, got {tx.dtype}")
             low, high = binary_bounds(up, tx.bounds, ty.bounds)
             return tx.with_bounds(low, high)
         case Cmplt(x=x, y=y):
             types = infer_same_type(x, y)
-            if isinstance(types, TyError):
+            if not types:
                 return types
             tx, ty = types
             low, high = binary_bounds(up, tx.bounds, ty.bounds)
-            return Ty(DType.BOOL, tx.shape, [low, high])
+            return Ty(DType.BOOL, tx.shape, (low, high))
         case Where(cond=cond, x=x, y=y):
             tc = infer_type(cond)
-            if isinstance(tc, TyError):
+            if not tc:
                 return tc
-            if tc.dtype != DType.BOOL:
-                return TyError(f"where condition must be bool, got {tc.dtype}")
+            if not tc.is_bool():
+                return CompileError(f"where condition must be bool, got {tc.dtype}")
             types = infer_same_type(x, y)
-            if isinstance(types, TyError):
+            if not types:
                 return types
             return types[0]
         case Assert():
-            return Ty(DType.BOOL, (), [0, 1])
+            return Ty.unbounded(DType.BOOL, ())
         case _:
             raise NotImplementedError(up)
 

@@ -114,7 +114,7 @@ Invalid cases:
 
 ```uir
 %1 = add 1 1
-# TODO: Give error there are no free slots for the argument 1
+# error: "argument provided for slot 0 but there's no parameter expected here"
 %2 = call %1 1
 
 # error: "call input is missing at position 0"

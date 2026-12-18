@@ -4,7 +4,6 @@ import sys
 import traceback
 from pathlib import Path
 
-from lark.exceptions import UnexpectedInput
 from pyscript import document, when, window  # ty: ignore[import-not-found]
 from pyscript.js_modules import graphviz  # ty: ignore[import-not-found]
 
@@ -34,21 +33,16 @@ def update(renderer):
     window.localStorage.setItem(STORAGE_KEY, text)
     try:
         program = analyze_program(text)
+        if not program:
+            graph.classList.add("stale")
+            return show_errors([str(program)])
         svg = renderer.renderSVGElement(to_dot(program.names))
-    except UnexpectedInput as e:
-        graph.classList.add("stale")
-        return show_errors([str(e)])
     except Exception:  # noqa: BLE001
         graph.classList.add("stale")
         return show_errors([traceback.format_exc()])
     graph.classList.remove("stale")
     graph.replaceChildren(svg)
-    show_errors(
-        [
-            f"{e.node_span.meta.line}:{e.node_span.meta.column}: {e.message}"
-            for e in program.diagnostics.errors
-        ]
-    )
+    show_errors([str(e) for e in program.diagnostics.errors])
 
 
 async def start():

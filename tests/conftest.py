@@ -69,11 +69,15 @@ class Block:
 
     def check(self):
         program = analyze_program(self.source)
+        if not program:
+            self.failures.append(f"{self.path}:{self.fence_line}: {program}")
+            return
         comments = program.file.comments
         matched = []
 
         for e in program.diagnostics.errors:
-            error_line = e.node_span.meta.line
+            error_line = e.line
+            assert error_line is not None
             comment_line = error_line - 1
             comment = comments.get(comment_line, "")
             expected = f'# error: "{e.message}"'

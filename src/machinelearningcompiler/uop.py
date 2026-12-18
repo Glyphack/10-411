@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum, auto
 from typing import ClassVar, cast
 
+from machinelearningcompiler.common import CompileError
 from machinelearningcompiler.parser import (
     Atom,
     AtomBool,
@@ -13,6 +14,9 @@ from machinelearningcompiler.parser import (
     Op,
     OpKind,
 )
+
+I32_MIN = -(2**31)
+I32_MAX = 2**31 - 1
 
 
 @dataclass(frozen=True)
@@ -55,6 +59,13 @@ class DType(StrEnum):
             case self.BOOL:
                 return AtomBool
 
+    def full_range(self) -> tuple[int, int]:
+        match self:
+            case self.I32:
+                return (I32_MIN, I32_MAX)
+            case self.BOOL:
+                return 0, 1
+
 
 ADDRESS_SPACE = "addrspace"
 SLOT = "slot"
@@ -82,11 +93,11 @@ class Form:
     rest: bool = False
     attrs: dict[str, type[StrEnum] | None] = field(default_factory=dict)
 
-    def check(self, op: Op) -> str | None:
-        error = self.check_atoms(op.atoms) or self.check_attrs(op.attrs)
-        if error is None:
+    def check(self, op: Op) -> CompileError | None:
+        reason = self.check_atoms(op.atoms) or self.check_attrs(op.attrs)
+        if reason is None:
             return None
-        return f"{op.kind} {error}"
+        return CompileError(f"{op.kind} {reason}")
 
     def check_atoms(self, atoms: list[Atom]) -> str | None:
         expected = self.inputs + self.optional
@@ -136,20 +147,30 @@ class Uop:
         return new
 
     @classmethod
-    def check(cls, op: Op) -> str | None:
+    def check(cls, op: Op) -> CompileError | None:
         return None
 
     @classmethod
     def make_arg(cls, op: Op) -> ParamArg | Value | DType | None:
         return None
 
+    def get_params(self) -> set[Param]:
+        params = set()
+        for src in self.src:
+            if isinstance(src, Param):
+                params.add(src)
+            else:
+                params.update(src.get_params())
+
+        return params
+
 
 class Const(Uop):
     form = Form(rest=True)
 
     @classmethod
-    def check(cls, op: Op) -> str | None:
-        return "CONST cannot be used directly"
+    def check(cls, op: Op) -> CompileError | None:
+        return CompileError("CONST cannot be used directly")
 
     @property
     def value(self) -> Value:
@@ -164,23 +185,23 @@ class Param(Uop):
     )
 
     @classmethod
-    def check(cls, op: Op) -> str | None:
+    def check(cls, op: Op) -> CompileError | None:
         if cast(AtomStack, op.atoms[0]).items:
-            return "TODO: shape must be [] in week 1"
+            return CompileError("TODO: shape must be [] in week 1")
         slot = op.attr(SLOT)
         if not slot.isdecimal():
-            return f"{SLOT} must be an unsigned decimal, got {slot}"
+            return CompileError(f"{SLOT} must be an unsigned decimal, got {slot}")
         if len(op.atoms) == 1:
             return None
         limits = cast(AtomStack, op.atoms[1])
         if len(limits.items) != 2:
-            return f"limits must have 2 items, got {len(limits.items)}"
+            return CompileError(f"limits must have 2 items, got {len(limits.items)}")
         low, high = limits.items
         kind = DType(op.attr(DTYPE)).into_atom_kind()
         if not isinstance(low, kind) or not isinstance(high, kind):
-            return f"param limits must be {kind.label} literals"
+            return CompileError(f"param limits must be {kind.label} literals")
         if low.val > high.val:
-            return "param low limit is greater than high limit"
+            return CompileError("param low limit is greater than high limit")
         return None
 
     @classmethod
@@ -204,9 +225,9 @@ class Param(Uop):
         return tuple(cast(Const, d).value.v for d in self.src[0].src)
 
     @property
-    def limits(self) -> tuple[int, int] | None:
+    def bounds(self) -> tuple[int, int]:
         if len(self.src) == 1:
-            return None
+            return self.dtype.full_range()
         low, high = self.src[1].src
         return int(cast(Const, low).value.v), int(cast(Const, high).value.v)
 
@@ -227,9 +248,9 @@ class Stack(Uop):
     form = Form(rest=True)
 
     @classmethod
-    def check(cls, op: Op) -> str | None:
+    def check(cls, op: Op) -> CompileError | None:
         if not op.atoms:
-            return "STACK elements cannot be empty"
+            return CompileError("STACK elements cannot be empty")
         return None
 
     @property

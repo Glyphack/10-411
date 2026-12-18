@@ -3,14 +3,13 @@ import sys
 from enum import StrEnum
 from pathlib import Path
 
-from lark.exceptions import UnexpectedInput
-
 from machinelearningcompiler.analyzer import (
     CostSum,
     Program,
     RewriteToUops,
     evaluate,
 )
+from machinelearningcompiler.common import CompileError
 from machinelearningcompiler.parser import Op, OpKind, parse_file
 from machinelearningcompiler.uop import Bool
 from machinelearningcompiler.viz import show
@@ -23,8 +22,10 @@ class Outcome(StrEnum):
     OVERBUDGET = "OVERBUDGET"
 
 
-def analyze_program(source) -> Program:
+def analyze_program(source: str) -> Program | CompileError:
     file = parse_file(source)
+    if not file:
+        return file
     program = Program(file)
     RewriteToUops(program).visit_file()
 
@@ -36,10 +37,9 @@ def compile_file(path: str, show_graph: bool) -> Outcome:
     if len(data) > 4096:
         return Outcome.OVERBUDGET
     source = data.decode("utf-8", errors="replace")
-    try:
-        program = analyze_program(source)
-    except UnexpectedInput as e:
-        print(f"{path}: {e}", file=sys.stderr)
+    program = analyze_program(source)
+    if not program:
+        print(f"{path}:{program}", file=sys.stderr)
         return Outcome.REJECTED
     if show_graph:
         show(program.names)
@@ -51,8 +51,7 @@ def compile_file(path: str, show_graph: bool) -> Outcome:
 
     if program.diagnostics.errors:
         for error in program.diagnostics.errors:
-            meta = error.node_span.meta
-            print(f"{path}:{meta.line}:{meta.column}: {error.message}", file=sys.stderr)
+            print(f"{path}:{error}", file=sys.stderr)
         return Outcome.REJECTED
 
     last = program.file.bindings[-1]

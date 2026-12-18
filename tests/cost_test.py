@@ -171,6 +171,8 @@ CASES = [
 def test_cost(case: CostCase):
     source = textwrap.indent(case.source.strip(), "    ")
     program = analyze_program(case.source)
+    if not program:
+        pytest.fail(f"program does not parse: {program}\n\n{source}", pytrace=False)
     if program.diagnostics.errors:
         messages = "\n".join(e.message for e in program.diagnostics.errors)
         pytest.fail(f"program has errors:\n{messages}\n\n{source}", pytrace=False)

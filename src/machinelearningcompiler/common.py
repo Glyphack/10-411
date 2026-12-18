@@ -1,8 +1,28 @@
-from machinelearningcompiler.parser import NodeSpan
+from dataclasses import dataclass
+from typing import Literal, Self
+
+from lark.tree import Meta
 
 
-class CompileError(Exception):
-    def __init__(self, message: str, node_span: NodeSpan):
-        super().__init__(message)
-        self.message = message
-        self.node_span = node_span
+@dataclass
+class NodeSpan:
+    meta: Meta
+
+
+@dataclass(frozen=True)
+class CompileError:
+    message: str
+    line: int | None = None
+    column: int | None = None
+
+    @classmethod
+    def at(cls, message: str, span: NodeSpan) -> Self:
+        return cls(message, span.meta.line, span.meta.column)
+
+    def __bool__(self) -> Literal[False]:
+        return False
+
+    def __str__(self) -> str:
+        if self.line is None:
+            return self.message
+        return f"{self.line}:{self.column}: {self.message}"

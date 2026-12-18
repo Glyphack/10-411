@@ -1,15 +1,14 @@
 from dataclasses import dataclass
 from enum import StrEnum, auto
+from typing import Literal
 
 from lark import Discard, Lark, Token, Tree
+from lark.exceptions import UnexpectedInput
 from lark.tree import Meta
 
+from machinelearningcompiler.common import CompileError, NodeSpan
+
 type NodeId = int
-
-
-@dataclass
-class NodeSpan:
-    meta: Meta
 
 
 @dataclass
@@ -22,6 +21,9 @@ class File:
 
     def get_text(self, node_span: NodeSpan):
         return self.source[node_span.meta.start_pos : node_span.meta.end_pos]
+
+    def __bool__(self) -> Literal[True]:
+        return True
 
 
 @dataclass
@@ -209,7 +211,7 @@ class ToAst(Transformer[Tree, File]):
         )
 
 
-def parse_file(program: str) -> File:
+def parse_file(program: str) -> File | CompileError:
     parser = Lark(
         GRAMMAR,
         start="file",
@@ -217,7 +219,10 @@ def parse_file(program: str) -> File:
         propagate_positions=True,
     )
 
-    tree = parser.parse(program)
+    try:
+        tree = parser.parse(program)
+    except UnexpectedInput as e:
+        return CompileError(str(e), e.line, e.column)
     tree = ToAst(program).transform(tree)
     assert isinstance(tree, File), "Program should be a file"
     return tree
