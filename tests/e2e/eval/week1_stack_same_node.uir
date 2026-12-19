@@ -1,0 +1,4 @@
+%s = stack 1 2
+%l = [1 2]
+%v = index %s 1
+%t = assert %v 2

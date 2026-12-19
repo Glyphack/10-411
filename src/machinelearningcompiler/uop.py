@@ -30,6 +30,34 @@ class I32:
     def add(self, other: Value) -> I32:
         return I32.new(self.v + cast(I32, other).v)
 
+    def mul(self, other: Value) -> I32:
+        return I32.new(self.v * cast(I32, other).v)
+
+    def max(self, other: Value) -> I32:
+        return I32.new(max(self.v, cast(I32, other).v))
+
+    def div(self, other: Value) -> I32:
+        if other.v == 0:
+            return I32(-1)
+        return I32.new(self.v // cast(I32, other).v)
+
+    def mod(self, other: Value) -> I32:
+        if other.v == 0:
+            return self
+        return I32.new(self.v % cast(I32, other).v)
+
+    def shl(self, other: Value) -> I32:
+        return I32.new(self.v << (cast(I32, other).v % 32))
+
+    def xor(self, other: Value) -> I32:
+        return I32.new(self.v ^ cast(I32, other).v)
+
+    def __lt__(self, other: Value) -> bool:
+        return self.v < cast(I32, other).v
+
+    def __gt__(self, other: Value) -> bool:
+        return self.v > cast(I32, other).v
+
     def __str__(self):
         return str(self.v)
 
@@ -40,6 +68,21 @@ class Bool:
 
     def add(self, other: Value) -> Bool:
         return Bool(self.v or cast(Bool, other).v)
+
+    def mul(self, other: Value) -> Bool:
+        return Bool(self.v and cast(Bool, other).v)
+
+    def max(self, other: Value) -> Bool:
+        return Bool(max(self.v, cast(Bool, other).v))
+
+    def xor(self, other: Value) -> Bool:
+        return Bool(self.v != cast(Bool, other).v)
+
+    def __lt__(self, other: Value) -> bool:
+        return self.v < cast(Bool, other).v
+
+    def __gt__(self, other: Value) -> bool:
+        return self.v > cast(Bool, other).v
 
     def __str__(self):
         return str(self.v).lower()

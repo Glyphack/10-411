@@ -11,7 +11,7 @@ from machinelearningcompiler.analyzer import (
 )
 from machinelearningcompiler.common import CompileError
 from machinelearningcompiler.parser import Op, OpKind, parse_file
-from machinelearningcompiler.uop import Bool
+from machinelearningcompiler.uop import AnyUop, Bool
 from machinelearningcompiler.viz import show
 
 
@@ -43,10 +43,16 @@ def compile_file(path: str, show_graph: bool) -> Outcome:
         return Outcome.REJECTED
     if show_graph:
         show(program.names)
-    if (
-        len(program.names) > 100
-        or sum(len(uop.src) for uop in program.names.values()) > 300
-    ):
+    nodes: set[AnyUop] = set()
+    todo = list(program.names.values())
+    while todo:
+        uop = todo.pop()
+        if uop in nodes:
+            continue
+        nodes.add(uop)
+        todo.extend(uop.src)
+    edges = sum(len(uop.src) for uop in nodes)
+    if len(nodes) >= 100 or edges >= 300:
         return Outcome.OVERBUDGET
 
     if program.diagnostics.errors:
@@ -62,7 +68,7 @@ def compile_file(path: str, show_graph: bool) -> Outcome:
         return Outcome.REJECTED
     uop = program.names[last.lhs]
 
-    if CostSum(program).cost(uop) > 1_000_000:
+    if CostSum(program).cost(uop) >= 1_000_000:
         return Outcome.OVERBUDGET
 
     res = evaluate(uop, ())

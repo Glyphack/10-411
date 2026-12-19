@@ -1,0 +1,3 @@
+%a = add 2 4
+%p = mul %a %a
+%t = assert %p 36

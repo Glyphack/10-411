@@ -1,7 +1,7 @@
 import math
 from dataclasses import dataclass, field, replace
 from functools import cache
-from typing import Literal, Self, assert_never
+from typing import Literal, Self, assert_never, cast
 
 from machinelearningcompiler.common import CompileError
 from machinelearningcompiler.parser import (
@@ -324,6 +324,8 @@ def infer_type(up: AnyUop) -> Ty | CompileError:
 
             return infer_type(body)
         case Stack(items=items):
+            if not items:
+                return CompileError("STACK elements cannot be empty")
             types = []
             for item in items:
                 t = infer_type(item)
@@ -402,7 +404,15 @@ def infer_type(up: AnyUop) -> Ty | CompileError:
             if not types:
                 return types
             return types[0]
-        case Assert():
+        case Assert(value=value, expected=expected):
+            types = infer_same_type(value, expected)
+            if not types:
+                return types
+            tv, _ = types
+            if not tv.is_scalar():
+                return CompileError(
+                    f"assert value must be a scalar, got shape {tv.shape}"
+                )
             return Ty.unbounded(DType.BOOL, ())
         case _:
             raise NotImplementedError(up)
@@ -417,15 +427,46 @@ def evaluate(up: AnyUop, args: tuple[Value, ...]) -> Value:
             return args[slot]
         case Call(body=body, args=call_args):
             return evaluate(body, tuple(evaluate(a, args) for a in call_args))
+        case Stack():
+            raise NotImplementedError(
+                "a stack has no scalar value, only index reads it"
+            )
+        case Index(vector=vector, index=index):
+            assert isinstance(vector, Stack)
+            position = cast(I32, evaluate(index, args)).v
+            return evaluate(vector.items[position], args)
+        case Cast(x=x, dtype=dtype):
+            v = evaluate(x, args).v
+            if dtype == DType.BOOL:
+                return Bool(v != 0)
+            return I32(int(v))
         case Add(x=x, y=y):
             return evaluate(x, args).add(evaluate(y, args))
+        case Mul(x=x, y=y):
+            return evaluate(x, args).mul(evaluate(y, args))
+        case Max(x=x, y=y):
+            return evaluate(x, args).max(evaluate(y, args))
+        case Div(x=x, y=y):
+            return cast(I32, evaluate(x, args)).div(cast(I32, evaluate(y, args)))
+        case Mod(x=x, y=y):
+            return cast(I32, evaluate(x, args)).mod(cast(I32, evaluate(y, args)))
+        case Xor(x=x, y=y):
+            return evaluate(x, args).xor(evaluate(y, args))
+        case Shl(x=x, y=y):
+            return cast(I32, evaluate(x, args)).shl(cast(I32, evaluate(y, args)))
+        case Cmplt(x=x, y=y):
+            return Bool(evaluate(x, args) > evaluate(y, args))
+        case Where(cond=cond, x=x, y=y):
+            if evaluate(cond, args) == 1:
+                return evaluate(x, args)
+            return evaluate(y, args)
         case Assert(value=value, expected=expected):
             v = evaluate(value, ())
             e = evaluate(expected, ())
             return Bool(v == e)
-
         case _:
-            raise NotImplementedError(up)
+            assert_never(up)
+    raise NotImplementedError(up)
 
 
 @dataclass
