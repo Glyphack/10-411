@@ -324,8 +324,11 @@ Compares x with an expected literal or stack of literals of the same dtype and s
 
 ```uir
 %1 = assert 1 1
+# error: "Types bool, (), [0, 1] and i32, (), [1, 1] are not compatible"
 %2 = assert %1 1
+# error: "Name 2 is not defined"
 %3 = assert %2 true
+# error: "Name 2 is not defined"
 %4 = assert %2 []
 ```
 
